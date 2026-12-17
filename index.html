@@ -1615,15 +1615,34 @@
       <div class="card">
         <div class="ai-actions">
           <button type="button" class="btn btn-outline" onclick="loadAiExampleHoldings()">加载示例持仓</button>
-          <button type="button" class="btn btn-primary" id="aiGenerateBtn" onclick="generateAiAnalysis()">生成 AI 解读</button>
+          <button type="button" class="btn btn-primary" id="aiGenerateBtn" onclick="generateAiAnalysis()">生成 AI 解读（需自备 API Key）</button>
           <button type="button" class="btn btn-outline" onclick="showAiExampleAnalysis()">查看示例解读</button>
           <button type="button" class="btn btn-outline" onclick="toggleAiSettings()">AI 接口设置</button>
         </div>
         <div id="ai-data-hint" class="ai-hint"></div>
         <div id="ai-status" class="ai-hint"></div>
         <div id="ai-example-notice" class="ai-example-notice hidden">
-          当前为内置的<strong>虚构示例持仓</strong>，仅用于体验 AI 解读，不代表任何真实资产。示例解读为预生成内容，配置 Key 后才会实时生成。
+          当前为内置的<strong>虚构示例持仓</strong>，仅用于体验 AI 解读，不代表任何真实资产。示例解读基于当前示例持仓实时计算，无需 API Key；配置 Key 后可生成实时解读。
         </div>
+      </div>
+
+      <div id="ai-result-card" class="card hidden">
+        <div class="card-header">
+          <h3 class="card-title" id="ai-result-title">AI 持仓解读</h3>
+          <span id="ai-result-badge" class="badge hidden"></span>
+        </div>
+        <div id="ai-result-note" class="ai-result-note hidden"></div>
+        <div id="ai-result-body" class="ai-result"></div>
+        <div class="ai-disclaimer">以上内容由 AI 生成，仅供信息参考，不构成投资建议。</div>
+        <div id="ai-chat-wrap" class="ai-chat-wrap hidden">
+          <div class="ai-chat-title">继续追问（会带上持仓摘要与本次对话历史）</div>
+          <div id="ai-chat-thread" class="ai-chat-thread"></div>
+          <form id="ai-chat-form" class="ai-chat-form" onsubmit="sendAiFollowup(event)">
+            <input type="text" id="ai-chat-input" class="form-input" placeholder="例如：如果我想降低波动，应该先调整哪一笔？" autocomplete="off">
+            <button type="submit" id="ai-followup-btn" class="btn btn-primary">发送</button>
+          </form>
+        </div>
+        <div id="ai-example-lock" class="ai-hint hidden">这是预生成的示例解读，不支持追问。配置 API Key 并生成一次真实解读后，即可在解读下方继续追问。</div>
       </div>
 
       <div id="ai-settings-panel" class="card hidden">
@@ -1661,25 +1680,6 @@
       </div>
 
       <div id="ai-error" class="ai-error hidden"></div>
-
-      <div id="ai-result-card" class="card hidden">
-        <div class="card-header">
-          <h3 class="card-title" id="ai-result-title">AI 持仓解读</h3>
-          <span id="ai-result-badge" class="badge hidden"></span>
-        </div>
-        <div id="ai-result-note" class="ai-result-note hidden"></div>
-        <div id="ai-result-body" class="ai-result"></div>
-        <div class="ai-disclaimer">以上内容由 AI 生成，仅供信息参考，不构成投资建议。</div>
-        <div id="ai-chat-wrap" class="ai-chat-wrap hidden">
-          <div class="ai-chat-title">继续追问（会带上持仓摘要与本次对话历史）</div>
-          <div id="ai-chat-thread" class="ai-chat-thread"></div>
-          <form id="ai-chat-form" class="ai-chat-form" onsubmit="sendAiFollowup(event)">
-            <input type="text" id="ai-chat-input" class="form-input" placeholder="例如：如果我想降低波动，应该先调整哪一笔？" autocomplete="off">
-            <button type="submit" id="ai-followup-btn" class="btn btn-primary">发送</button>
-          </form>
-        </div>
-        <div id="ai-example-lock" class="ai-hint hidden">这是预生成的示例解读，不支持追问。配置 API Key 并生成一次真实解读后，即可在解读下方继续追问。</div>
-      </div>
     </section>
 
     <!-- 持仓新增/编辑模态框 -->
@@ -7201,6 +7201,102 @@ if (typeof window !== 'undefined') { window.echarts = echarts; }
       '以上内容仅供参考，不构成投资建议。'
     ].join('\n');
 
+    function buildAiExampleAnalysis() {
+      const holdings = appData.holdings || [];
+      const rows = holdings.map(h => ({ h: h, val: calcHolding(h) }))
+        .filter(r => r.val.marketValueCNY > 0 || r.val.costCNY > 0);
+      if (!rows.length) {
+        return '## 组合概览\n\n当前暂无有效持仓数据。\n\n---\n以上内容仅供参考，不构成投资建议。';
+      }
+      const total = rows.reduce((s, r) => s + r.val.marketValueCNY, 0);
+      const totalCost = rows.reduce((s, r) => s + r.val.costCNY, 0);
+      const totalProfit = total - totalCost;
+      const totalRate = totalCost > 0 ? (totalProfit / totalCost) * 100 : 0;
+      const weightOf = (v) => total > 0 ? (v / total) * 100 : 0;
+      const pct = (v, digits = 1) => Number(v).toFixed(digits) + '%';
+      rows.sort((a, b) => b.val.marketValueCNY - a.val.marketValueCNY);
+      rows.forEach(r => { r.weight = weightOf(r.val.marketValueCNY); });
+
+      const catMap = {};
+      Object.keys(CATEGORIES).forEach(k => { catMap[k] = 0; });
+      rows.forEach(r => {
+        if (catMap[r.h.category] != null) catMap[r.h.category] += r.val.marketValueCNY;
+      });
+      const catWeight = (k) => weightOf(catMap[k] || 0);
+      const catNames = Object.keys(CATEGORIES).filter(k => (catMap[k] || 0) > 0).map(k => CATEGORIES[k].name);
+      const equityValue = Object.keys(CATEGORIES)
+        .filter(k => CATEGORIES[k].type === 'market')
+        .reduce((s, k) => s + (catMap[k] || 0), 0);
+      const equityPct = weightOf(equityValue);
+      const defensivePct = weightOf(total - equityValue);
+      const hkUsPct = catWeight('hk_us_stock');
+      const cashPct = catWeight('cash');
+      const top1 = rows[0].weight;
+      const top2 = rows.slice(0, 2).reduce((s, r) => s + r.weight, 0);
+      const top5 = rows.slice(0, 5).reduce((s, r) => s + r.weight, 0);
+      const topNames = rows.slice(0, 3).map(r => '「' + r.h.name + '」' + pct(r.weight)).join('、');
+      const topCatKey = Object.keys(catMap).sort((a, b) => (catMap[b] || 0) - (catMap[a] || 0))[0];
+      const marketRows = rows.filter(r => CATEGORIES[r.h.category] && CATEGORIES[r.h.category].type === 'market');
+      const moverRows = marketRows.length ? marketRows : rows;
+      const sortedByRate = moverRows.slice().sort((a, b) => b.val.profitRate - a.val.profitRate);
+      const best = sortedByRate[0];
+      const worst = sortedByRate[sortedByRate.length - 1];
+      const styleLabel = equityPct > 70 ? '整体偏进取' : (equityPct >= 40 ? '整体较均衡' : '整体偏稳健');
+      const concLabel = (top1 >= 25 || top5 >= 70) ? '集中度偏高' : '集中度相对可控';
+      const profitWord = totalProfit >= 0 ? '浮盈' : '浮亏';
+
+      const lines = [];
+      lines.push('## 示例说明');
+      lines.push(isExampleHoldings()
+        ? '这是基于当前内置**虚构示例持仓**动态生成的示例解读，无需 API Key；所有金额、权重与占比均由当前持仓实时计算，仅用于展示输出结构，不代表任何真实资产。'
+        : '这是基于你**当前本地持仓**动态生成的示例解读，无需 API Key；所有金额、权重与占比均由当前持仓实时计算，仅用于展示输出结构。');
+      lines.push('');
+      lines.push('## 组合概览');
+      lines.push('- 组合总市值约 **¥' + formatMoney(total, 2) + '**，累计成本约 **¥' + formatMoney(totalCost, 2) + '**，整体' + profitWord + '约 **¥' + formatMoney(Math.abs(totalProfit), 2) + '（' + formatPercent(totalRate, 1) + '）**。');
+      lines.push('- 共 **' + rows.length + ' 笔**持仓' + (catNames.length ? '，覆盖 ' + catNames.join('、') + '。' : '。'));
+      lines.push('- 权益类资产约 **' + pct(equityPct) + '**，固收与现金约 **' + pct(defensivePct) + '**，' + styleLabel + (hkUsPct > 0 ? '；港美股合计约 **' + pct(hkUsPct) + '**，存在一定汇率暴露。' : '。'));
+      lines.push('');
+      lines.push('## 集中度与风险点');
+      lines.push('- 第一大持仓「' + rows[0].h.name + '」约 **' + pct(top1) + '**，前两大合计约 **' + pct(top2) + '**，前五大合计约 **' + pct(top5) + '**，' + concLabel + '。');
+      lines.push('- 前三大持仓为 ' + topNames + '，头部持仓对组合净值影响较大。');
+      lines.push('- 第一大资产类别「' + CATEGORIES[topCatKey].name + '」占比约 **' + pct(catWeight(topCatKey)) + '**。');
+      const bestMention = best && best.val.profitRate > 0 ? '「' + best.h.name + '」浮盈约 **' + formatPercent(best.val.profitRate, 1) + '**' : '';
+      const worstMention = worst && worst.val.profitRate < 0 ? '「' + worst.h.name + '」浮亏约 **' + formatPercent(worst.val.profitRate, 1) + '**' : '';
+      if (bestMention || worstMention) {
+        lines.push('- ' + [bestMention, worstMention].filter(Boolean).join('，') + '，是当前盈亏表现最明显的标的。');
+      } else {
+        lines.push('- 当前持仓整体盈亏波动较小，暂无明显的浮盈或浮亏标的。');
+      }
+      lines.push(hkUsPct > 0
+        ? '- 港股与美股以港币/美元计价，人民币汇率波动会放大组合净值波动；同时头部持仓波动可能显著高于宽基指数。'
+        : '- 当前无港美股汇率暴露，但仍需关注头部持仓与单一资产类别的波动。');
+      lines.push('');
+      lines.push('## 行业/类别分布点评');
+      const aPct = catWeight('a_stock');
+      const fundPct = weightOf((catMap.etf_lof || 0) + (catMap.mutual_fund || 0));
+      const defensiveCatPct = weightOf((catMap.bank_wealth || 0) + (catMap.deposit || 0) + (catMap.cash || 0));
+      if (aPct > 0) lines.push('- **A股 ' + pct(aPct) + '**：以 A 股持仓为主，弹性较大但个股风险相对集中。');
+      if (fundPct > 0) lines.push('- **场内 + 场外基金 ' + pct(fundPct) + '**：基金类资产提供一定分散作用，但需关注主动基金风格漂移与费率。');
+      if (hkUsPct > 0) lines.push('- **港美股 ' + pct(hkUsPct) + '**：提供海外与成长暴露，但叠加了汇率和境外市场波动。');
+      if (defensiveCatPct > 0) lines.push('- **银行理财 + 存款 + 现金 ' + pct(defensiveCatPct) + '**：固收与现金类资产合计约占 ' + pct(defensiveCatPct) + '，可作为流动性缓冲与再平衡弹药。');
+      lines.push('');
+      lines.push('## 可考虑的调整方向');
+      lines.push('- 若目标是降低波动，可考虑把第一大持仓「' + rows[0].h.name + '」（当前约 **' + pct(top1) + '**）逐步降低至约 **' + pct(top1 / 2) + '** 左右（按当前仓位减半估算），用宽基或低相关资产分散行业集中。');
+      if (hkUsPct > 0) {
+        lines.push('- 给港美股仓位（当前约 **' + pct(hkUsPct) + '**）设置再平衡区间，避免汇率与单一市场波动长期累积。');
+      }
+      lines.push('- 保留必要开支的现金或类现金资产；当前现金类占比约 **' + pct(cashPct) + '**，可按个人支出情况评估是否足够。');
+      if (worst && worst.val.profitRate < 0) {
+        lines.push('- 对亏损标的「' + worst.h.name + '」（' + formatPercent(worst.val.profitRate, 1) + '）先核对投资逻辑、费率与替代产品，再决定是否换仓，避免仅因短期回撤追涨杀跌。');
+      } else {
+        lines.push('- 当前持仓暂无浮亏标的，仍建议定期复核各标的投资逻辑与费率，避免仅因短期上涨追高。');
+      }
+      lines.push('');
+      lines.push('---');
+      lines.push('以上内容仅供参考，不构成投资建议。');
+      return lines.join('\n');
+    }
+
     function emptyAiConfig() {
       return { baseUrl: '', apiKey: '', model: '' };
     }
@@ -7259,6 +7355,7 @@ if (typeof window !== 'undefined') { window.echarts = echarts; }
       saveToStorage();
       if (typeof renderAll === 'function') renderAll();
       renderAiPanel();
+      showAiExampleAnalysis();
       showToast('已加载虚构示例持仓，仅用于体验 AI 解读');
     }
 
@@ -7514,7 +7611,7 @@ if (typeof window !== 'undefined') { window.echarts = echarts; }
       const followBtn = document.getElementById('ai-followup-btn');
       if (genBtn) {
         genBtn.disabled = isLoading;
-        genBtn.innerHTML = (isLoading && kind !== 'followup') ? '<span class="ai-spinner"></span>生成中…' : '生成 AI 解读';
+        genBtn.innerHTML = (isLoading && kind !== 'followup') ? '<span class="ai-spinner"></span>生成中…' : '生成 AI 解读（需自备 API Key）';
       }
       if (followBtn) {
         followBtn.disabled = isLoading;
@@ -7615,15 +7712,27 @@ if (typeof window !== 'undefined') { window.echarts = echarts; }
 
     function showAiExampleAnalysis() {
       clearAiError();
+      const hasUsableHoldings = (appData.holdings || []).some(h => {
+        const v = calcHolding(h);
+        return v.marketValueCNY > 0 || v.costCNY > 0;
+      });
+      if (!hasUsableHoldings) {
+        appData.holdings = getAiExampleHoldings();
+        saveToStorage();
+        if (typeof renderAll === 'function') renderAll();
+      }
       aiState.mode = 'example';
       aiState.summary = '';
       aiState.analysis = '';
       aiState.history = [];
-      renderAiResult(AI_EXAMPLE_ANALYSIS, {
-        title: '示例解读（预生成）',
-        badge: '示例解读（预生成）',
+      const analysis = buildAiExampleAnalysis();
+      renderAiResult(analysis, {
+        title: '示例解读（基于示例持仓预生成，无需 API Key）',
+        badge: '示例解读（基于示例持仓预生成，无需 API Key）',
         badgeClass: 'ai-badge-example',
-        note: '以下内容为预生成示例，基于内置虚构持仓，不是本次实时生成，也不冒充你的持仓解读。',
+        note: isExampleHoldings()
+          ? '本解读数字由当前示例持仓实时计算，与上方持仓一致；无需 API Key，仅用于展示解读结构。'
+          : '本解读数字由当前持仓实时计算，与上方持仓一致；无需 API Key，仅用于展示解读结构。',
         live: false
       });
     }
@@ -7632,14 +7741,14 @@ if (typeof window !== 'undefined') { window.echarts = echarts; }
       if (aiState.loading) return;
       clearAiError();
       const cfg = readAiConfigFromForm();
+      if (!cfg.apiKey) {
+        showAiExampleAnalysis();
+        showAiError('尚未填写 API Key，已先为你展示基于当前持仓动态计算的示例解读。如需实时生成，请展开「AI 接口设置」填写自己的 Key 后再点击生成。');
+        return;
+      }
       const err = validateAiConfig(cfg, true);
       if (err) {
-        if (!cfg.apiKey) {
-          openAiSettings(true);
-          showAiError(err + ' 你也可以先点击「查看示例解读」了解功能效果。');
-        } else {
-          showAiError(err);
-        }
+        showAiError(err);
         return;
       }
       persistAiConfig();
